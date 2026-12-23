@@ -12,12 +12,14 @@
 ## 文件
 
 ```text
+G7615_Tool.exe                  # 单文件 EXE：Telnet + U-Boot + 同步 + 校验
 g7615-install-uboot-20261222    # ARM64 静态安装器（991224 字节）
 install_syzygy_uboot.py         # 一键脚本：HTTP 服务 + Telnet + check + flash
 zteOnu.exe                      # zteOnu v0.1.3，用于原厂固件开启 Telnet
 enable_telnet_g7615.py          # 开启并固定 Telnet 的一键脚本
 sync_uboot.py                   # 从上游 Release 自动同步安装器并更新校验值
 .github/workflows/sync-uboot.yml # GitHub Actions 定时同步
+g7615_all_in_one.py             # EXE 的入口源码
 README.md
 ```
 
@@ -33,6 +35,10 @@ sha256 = c9fe0c473b9aa334bb09214a4545d339030b681c8d0fb55001b67cf5db74dee5
 zteOnu.exe
 size   = 7547904
 sha256 = a8e6cd7b113428a6043ec5e8c065a06222140fda9616c2708d254643fa40492a
+
+G7615_Tool.exe
+size   = 11533363
+sha256 = 0e043e687aa99218f988dc7a36d446377149791134f3c726a54c7088f6caead1
 ```
 
 ## 前提
@@ -40,8 +46,44 @@ sha256 = a8e6cd7b113428a6043ec5e8c065a06222140fda9616c2708d254643fa40492a
 - G7615 V1 原厂固件已开启 Telnet，默认 `192.168.1.1:23`
 - 默认账号 `root`，密码 `Zte521`
 - 电脑网线直连光猫 LAN 口，电脑能访问 `192.168.1.1:23`
-- Python 3.10–3.12（脚本使用标准库 `telnetlib`）
-- Windows / Linux / macOS 均可
+- 使用 `G7615_Tool.exe` 不需要 Python
+- 直接运行 `.py` 脚本需要 Python 3.10–3.12（脚本使用标准库 `telnetlib`）
+- Windows / Linux / macOS 均可（EXE 为 Windows x64）
+
+## 单文件 EXE（推荐）
+
+直接双击：
+
+```text
+G7615_Tool.exe
+```
+
+菜单：
+
+```text
+[1] 开启并固定 Telnet（原厂固件）
+[2] 安装 Syzygy M6.19-OPEN U-Boot（原厂固件）
+[3] 从 GitHub 同步 U-Boot 安装器
+[4] 查看本地文件与 SHA256
+[0] 退出
+```
+
+EXE 已内置：
+
+```text
+zteOnu.exe
+g7615-install-uboot-20261222
+```
+
+不需要安装 Python，适用于 Windows 10/11 x64。
+
+校验：
+
+```text
+G7615_Tool.exe
+size   = 11533363
+sha256 = 0e043e687aa99218f988dc7a36d446377149791134f3c726a54c7088f6caead1
+```
 
 ## 开启并固定 Telnet（原厂固件）
 
