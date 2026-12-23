@@ -37,8 +37,8 @@ size   = 7547904
 sha256 = a8e6cd7b113428a6043ec5e8c065a06222140fda9616c2708d254643fa40492a
 
 G7615_Tool.exe
-size   = 11533363
-sha256 = 0e043e687aa99218f988dc7a36d446377149791134f3c726a54c7088f6caead1
+size   = 11539106
+sha256 = 145a5babfc5b39d0e3ebe5a44704c70d90a7c4e050edd10dc6a71f9405e21de5
 ```
 
 ## 前提
@@ -65,6 +65,7 @@ G7615_Tool.exe
 [2] 安装 Syzygy M6.19-OPEN U-Boot（原厂固件）
 [3] 从 GitHub 同步 U-Boot 安装器
 [4] 查看本地文件与 SHA256
+[5] 备份原厂分区（Telnet + /www/zbak）
 [0] 退出
 ```
 
@@ -81,9 +82,60 @@ g7615-install-uboot-20261222
 
 ```text
 G7615_Tool.exe
-size   = 11533363
-sha256 = 0e043e687aa99218f988dc7a36d446377149791134f3c726a54c7088f6caead1
+size   = 11539106
+sha256 = 145a5babfc5b39d0e3ebe5a44704c70d90a7c4e050edd10dc6a71f9405e21de5
 ```
+
+## 备份原厂分区（EXE 菜单 5）
+
+在 EXE 中选择：
+
+```text
+[5] 备份原厂分区（Telnet + /www/zbak）
+```
+
+脚本会：
+
+1. Telnet 登录原厂系统
+2. 读取 `cat /proc/mtd`
+3. 列出全部分区
+4. 提供三种范围：
+
+```text
+[1] 关键只读/校准分区（u-boot、others、parameter tags、wlan、usercfg、dbus）
+[2] 全部 mtd1..mtd13（不含 mtd0 whole flash）
+[3] 自定义（输入 mtd 序号，例如 1,2,3,4,5,8）
+```
+
+5. 在设备上执行：
+
+```bash
+mkdir -p /www/zbak
+dd if=/dev/mtdX of=/www/zbak/mtdX-name.bin 2>/dev/null
+sync
+```
+
+6. 从 `http://192.168.1.1/zbak/` 拉取文件
+7. 保存到本地：
+
+```text
+backup\G7615_YYYYMMDD_HHMMSS\
+```
+
+8. 生成 `manifest.json`，记录每个分区的：
+
+```text
+index / name / size / file / sha256
+```
+
+9. 全部完成后清理设备上的 `/www/zbak`
+
+### 说明
+
+- 关键分区默认包括 `u-boot`、`others`、`parameter tags`、`wlan`、`usercfg`、`dbus`
+- `mtd0` 是整片 256 MiB Flash，不建议默认备份
+- `[2]` 全部分区体积较大，`/www` 空间可能不足；优先用 `[1]` 或 `[3]` 自定义
+- 备份文件只写入本地 `backup\` 目录，不会修改设备分区
 
 ## 开启并固定 Telnet（原厂固件）
 

@@ -8,6 +8,7 @@ G7615 V1 一键工具（单文件 EXE 入口）
   2. 原厂固件：安装 Syzygy M6.19-OPEN U-Boot（调用安装器）
   3. 从 GitHub 同步 Syzygy U-Boot 安装器到当前目录
   4. 查看本地文件与 SHA256
+  5. 备份原厂分区（Telnet + /www/zbak）
 
 打包：
   pyinstaller --onefile --console --name G7615_Tool ^
@@ -18,8 +19,10 @@ G7615 V1 一键工具（单文件 EXE 入口）
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.request
+from datetime import datetime
 
 # 同目录模块
 import enable_telnet_g7615 as telnet_mod
@@ -120,6 +123,160 @@ def do_sync():
         print("[+] SHA256 与当前脚本一致")
 
 
+def _telnet_login(host, user, password, timeout=20):
+    """登录原厂 Telnet，返回 telnetlib.Telnet 对象。"""
+    try:
+        import telnetlib
+    except ImportError:
+        raise SystemExit("Python 3.13 已移除 telnetlib，请使用 Python 3.10–3.12。")
+    tn = telnetlib.Telnet(host, 23, timeout)
+    tn.read_until(b"login:", 5)
+    tn.write(user.encode() + b"\r")
+    tn.read_until(b"Password:", 5)
+    tn.write(password.encode() + b"\r")
+    tn.read_until(b"#", 5)
+    return tn
+
+
+def _telnet_run(host, user, password, commands, timeout=120):
+    """登录后依次执行命令，并等待每个命令回到 shell 提示符。"""
+    tn = _telnet_login(host, user, password)
+    out = b""
+    try:
+        for cmd in commands:
+            tn.write(cmd.encode() + b"\r")
+            out += tn.read_until(b"#", timeout)
+        return out.decode("utf-8", "replace")
+    finally:
+        try:
+            tn.close()
+        except Exception:
+            pass
+
+
+def _parse_mtd(text):
+    """解析 cat /proc/mtd 输出。"""
+    parts = []
+    for line in text.splitlines():
+        m = re.match(r'\s*mtd(\d+):\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+"([^"]+)"', line)
+        if m:
+            parts.append({
+                "index": int(m.group(1)),
+                "size": int(m.group(2), 16),
+                "erasesize": int(m.group(3), 16),
+                "name": m.group(4),
+            })
+    return parts
+
+
+def _safe_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
+
+
+def do_backup():
+    print("\n=== 5. 备份原厂分区（Telnet + /www/zbak） ===")
+    ip = input("光猫地址 [192.168.1.1]: ").strip() or "192.168.1.1"
+    user = input("Telnet 用户 [root]: ").strip() or "root"
+    password = input("Telnet 密码 [Zte521]: ").strip() or "Zte521"
+
+    print("[*] 读取 /proc/mtd ...")
+    text = _telnet_run(ip, user, password, ["cat /proc/mtd"], timeout=30)
+    parts = _parse_mtd(text)
+    if not parts:
+        print("[!] 未解析到分区表，输出如下：")
+        print(text[-2000:])
+        return
+
+    print("\n分区表：")
+    for p in parts:
+        print("  mtd%-2d %-16s %8.2f MiB" % (p["index"], p["name"], p["size"] / 1048576.0))
+
+    print("""
+  [1] 关键只读/校准分区（u-boot、others、parameter tags、wlan、usercfg、dbus）
+  [2] 全部 mtd1..mtd13（不含 mtd0 whole flash）
+  [3] 自定义（输入 mtd 序号，例如 1,2,3,4,5,8）
+  [0] 取消
+""")
+    choice = input("选择备份范围: ").strip()
+    if choice == "1":
+        keys = ("u-boot", "others", "parameter", "wlan", "usercfg", "dbus")
+        selected = [p for p in parts if any(k in p["name"] for k in keys)]
+    elif choice == "2":
+        selected = [p for p in parts if p["index"] != 0]
+    elif choice == "3":
+        raw = input("输入序号（逗号分隔）: ").strip()
+        idxs = {int(x) for x in re.findall(r"\d+", raw)}
+        selected = [p for p in parts if p["index"] in idxs]
+    else:
+        print("已取消")
+        return
+
+    if not selected:
+        print("没有选中分区")
+        return
+
+    backup_dir = os.path.join(os.getcwd(), "backup", "G7615_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+    os.makedirs(backup_dir, exist_ok=True)
+    print("本地目录:", backup_dir)
+    print("开始备份，共 %d 个分区..." % len(selected))
+
+    # 在设备上创建 /www/zbak
+    _telnet_run(ip, user, password, ["mkdir -p /www/zbak"], timeout=30)
+
+    manifest = []
+    for p in selected:
+        fname = "mtd%d-%s.bin" % (p["index"], _safe_name(p["name"]))
+        print("\n[*] mtd%d %s (%.2f MiB)" % (p["index"], p["name"], p["size"] / 1048576.0))
+        cmd = "dd if=/dev/mtd%d of=/www/zbak/%s 2>/dev/null; sync" % (p["index"], fname)
+        _telnet_run(ip, user, password, [cmd], timeout=300)
+
+        # 从设备 Web 拉取备份文件；先试 80，再试 8080
+        data = None
+        last_err = None
+        for base in ("http://%s/zbak" % ip, "http://%s:8080/zbak" % ip):
+            url = base + "/" + fname
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r:
+                    data = r.read()
+                print("    下载成功:", url, len(data), "bytes")
+                break
+            except Exception as ex:
+                last_err = ex
+        if data is None:
+            print("    [!] 下载失败:", last_err)
+            continue
+
+        dst = os.path.join(backup_dir, fname)
+        with open(dst, "wb") as f:
+            f.write(data)
+        digest = hashlib.sha256(data).hexdigest()
+        manifest.append({
+            "index": p["index"],
+            "name": p["name"],
+            "size": len(data),
+            "file": fname,
+            "sha256": digest,
+        })
+        print("    已保存: %s  sha256=%s" % (fname, digest))
+
+    manifest_path = os.path.join(backup_dir, "manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "device": "ZTE ZXHN G7615",
+            "ip": ip,
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "partitions": manifest,
+        }, f, ensure_ascii=False, indent=2)
+    print("\n[+] 备份完成，清单:", manifest_path)
+
+    # 清理设备上的临时目录
+    try:
+        _telnet_run(ip, user, password, ["rm -rf /www/zbak"], timeout=30)
+        print("[+] 已清理设备 /www/zbak")
+    except Exception as ex:
+        print("[!] 清理 /www/zbak 失败:", ex)
+
+
 def do_info():
     print("\n=== 4. 本地文件与校验 ===")
     for name, expected in (
@@ -145,6 +302,7 @@ def main():
   [2] 安装 Syzygy M6.19-OPEN U-Boot（原厂固件）
   [3] 从 GitHub 同步 U-Boot 安装器
   [4] 查看本地文件与 SHA256
+  [5] 备份原厂分区（Telnet + /www/zbak）
   [0] 退出
 ============================================================
 """)
@@ -158,6 +316,8 @@ def main():
                 do_sync()
             elif c == "4":
                 do_info()
+            elif c == "5":
+                do_backup()
             elif c in ("0", "q", "exit"):
                 break
             else:
