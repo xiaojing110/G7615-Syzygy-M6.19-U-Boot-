@@ -37,8 +37,8 @@ size   = 7547904
 sha256 = a8e6cd7b113428a6043ec5e8c065a06222140fda9616c2708d254643fa40492a
 
 G7615_Tool.exe
-size   = 11539106
-sha256 = 145a5babfc5b39d0e3ebe5a44704c70d90a7c4e050edd10dc6a71f9405e21de5
+size   = 11540680
+sha256 = 2fd09f674d7e2a6dd9f145fdc669e9c8941b10f30b320e940037436e1c4db38b
 ```
 
 ## 前提
@@ -66,6 +66,7 @@ G7615_Tool.exe
 [3] 从 GitHub 同步 U-Boot 安装器
 [4] 查看本地文件与 SHA256
 [5] 备份原厂分区（Telnet + /www/zbak）
+[6] 校验本地备份
 [0] 退出
 ```
 
@@ -82,8 +83,8 @@ g7615-install-uboot-20261222
 
 ```text
 G7615_Tool.exe
-size   = 11539106
-sha256 = 145a5babfc5b39d0e3ebe5a44704c70d90a7c4e050edd10dc6a71f9405e21de5
+size   = 11540680
+sha256 = 2fd09f674d7e2a6dd9f145fdc669e9c8941b10f30b320e940037436e1c4db38b
 ```
 
 ## 备份原厂分区（EXE 菜单 5）
@@ -102,7 +103,7 @@ sha256 = 145a5babfc5b39d0e3ebe5a44704c70d90a7c4e050edd10dc6a71f9405e21de5
 4. 提供三种范围：
 
 ```text
-[1] 关键只读/校准分区（u-boot、others、parameter tags、wlan、usercfg、dbus）
+[1] 只读/校准分区（自动跳过 kernel/rootfs/plugin_data 等大分区）
 [2] 全部 mtd1..mtd13（不含 mtd0 whole flash）
 [3] 自定义（输入 mtd 序号，例如 1,2,3,4,5,8）
 ```
@@ -110,9 +111,10 @@ sha256 = 145a5babfc5b39d0e3ebe5a44704c70d90a7c4e050edd10dc6a71f9405e21de5
 5. 在设备上执行：
 
 ```bash
+dd if=/dev/mtdX of=/tmp/zbak-mtdX-name.bin 2>/dev/null
 mkdir -p /www/zbak
-dd if=/dev/mtdX of=/www/zbak/mtdX-name.bin 2>/dev/null
-sync
+cp /tmp/zbak-mtdX-name.bin /www/zbak/mtdX-name.bin && sync
+rm -f /tmp/zbak-mtdX-name.bin
 ```
 
 6. 从 `http://192.168.1.1/zbak/` 拉取文件
@@ -125,17 +127,36 @@ backup\G7615_YYYYMMDD_HHMMSS\
 8. 生成 `manifest.json`，记录每个分区的：
 
 ```text
-index / name / size / file / sha256
+index / name / expected_size / size / size_ok / file / md5 / sha256
 ```
 
 9. 全部完成后清理设备上的 `/www/zbak`
 
+10. 自动校验本地备份的大小、MD5、SHA256
+
+### 校验本地备份
+
+菜单：
+
+```text
+[6] 校验本地备份
+```
+
+会遍历 `backup\G7615_*\manifest.json`，检查：
+
+- 文件是否存在
+- 实际大小与 `expected_size` 是否一致
+- MD5 是否一致
+- SHA256 是否一致
+
 ### 说明
 
-- 关键分区默认包括 `u-boot`、`others`、`parameter tags`、`wlan`、`usercfg`、`dbus`
+- `[1]` 会自动跳过 `kernel`、`rootfs`、`rootfs_data`、`plugin_data`、`framework`、`oem_kernel1/2` 等大分区
+- 默认会备份 `u-boot`、`others`、`parameter tags`、`wlan`、`usercfg`、`dbus`、`bootmeta`、`wlan_ext`、`bbt_reserved` 等只读/校准分区
 - `mtd0` 是整片 256 MiB Flash，不建议默认备份
 - `[2]` 全部分区体积较大，`/www` 空间可能不足；优先用 `[1]` 或 `[3]` 自定义
 - 备份文件只写入本地 `backup\` 目录，不会修改设备分区
+- 备份逻辑参考 `ZWRT多机型刷机工具` 的 `backup_parts` / `_pull_backup_from_device` / `_verify_backup_dir`
 
 ## 开启并固定 Telnet（原厂固件）
 

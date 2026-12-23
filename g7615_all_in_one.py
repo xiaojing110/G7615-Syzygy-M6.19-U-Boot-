@@ -9,6 +9,7 @@ G7615 V1 一键工具（单文件 EXE 入口）
   3. 从 GitHub 同步 Syzygy U-Boot 安装器到当前目录
   4. 查看本地文件与 SHA256
   5. 备份原厂分区（Telnet + /www/zbak）
+  6. 校验本地备份
 
 打包：
   pyinstaller --onefile --console --name G7615_Tool ^
@@ -33,6 +34,13 @@ RELEASE_TAG = "uboot-m6.19-20261222"
 ASSET_NAME = "g7615-install-uboot-20261222"
 INSTALLER_SHA256 = "c9fe0c473b9aa334bb09214a4545d339030b681c8d0fb55001b67cf5db74dee5"
 ZTEONU_SHA256 = "a8e6cd7b113428a6043ec5e8c065a06222140fda9616c2708d254643fa40492a"
+
+# 备份时跳过的大分区/可写分区（参考 ZWRT 多机型工具 backup_parts 的 skip_big）
+BACKUP_SKIP = {
+    "whole flash", "kernel", "kernel1", "kernel2", "ubi", "rootfs",
+    "rootfs_data", "osgi1", "osgi2", "plugin_data", "ubi-part0",
+    "ubi-part1", "framework", "framework1", "oem_kernel1", "oem_kernel2",
+}
 
 
 def resource_path(name):
@@ -173,6 +181,69 @@ def _safe_name(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
 
 
+def _md5_bytes(data):
+    return hashlib.md5(data).hexdigest()
+
+
+def _verify_backup_dir(backup_dir):
+    """校验一个备份目录：文件存在、大小、SHA256、MD5。"""
+    manifest_path = os.path.join(backup_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        print("找不到 manifest.json:", manifest_path)
+        return False
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    parts = manifest.get("partitions", [])
+    all_ok = True
+    print("\n备份目录:", backup_dir)
+    print("  %-4s %-18s %-12s %-12s %-8s %s" % ("mtd", "名称", "期望大小", "实际大小", "状态", "SHA256"))
+    for p in parts:
+        path = os.path.join(backup_dir, p.get("file", ""))
+        expected = int(p.get("expected_size", p.get("size", 0)) or 0)
+        if not os.path.isfile(path):
+            print("  %-4s %-18s %-12s %-12s %-8s %s" % (
+                p.get("index", "?"), p.get("name", "?"),
+                expected, "-", "缺失", "-"))
+            all_ok = False
+            continue
+        size = os.path.getsize(path)
+        data = open(path, "rb").read()
+        sha = hashlib.sha256(data).hexdigest()
+        md5 = hashlib.md5(data).hexdigest()
+        size_ok = (expected == 0 or size == expected)
+        sha_ok = (not p.get("sha256") or sha.lower() == p["sha256"].lower())
+        md5_ok = (not p.get("md5") or md5.lower() == p["md5"].lower())
+        status = "OK" if (size_ok and sha_ok and md5_ok) else "异常"
+        if status != "OK":
+            all_ok = False
+        print("  %-4s %-18s %-12d %-12d %-8s %s" % (
+            p.get("index", "?"), p.get("name", "?"),
+            expected, size, status, sha[:16] + "..."))
+    if all_ok:
+        print("[OK] 备份完整，大小/哈希一致。")
+    else:
+        print("[!] 备份存在缺失或校验不一致。")
+    return all_ok
+
+
+def do_verify_backup():
+    print("\n=== 6. 校验本地备份 ===")
+    root = os.path.join(os.getcwd(), "backup")
+    if not os.path.isdir(root):
+        print("找不到备份目录:", root)
+        return
+    dirs = []
+    for name in sorted(os.listdir(root)):
+        d = os.path.join(root, name)
+        if os.path.isdir(d) and os.path.isfile(os.path.join(d, "manifest.json")):
+            dirs.append(d)
+    if not dirs:
+        print("backup 目录下没有带 manifest.json 的备份")
+        return
+    for d in dirs:
+        _verify_backup_dir(d)
+
+
 def do_backup():
     print("\n=== 5. 备份原厂分区（Telnet + /www/zbak） ===")
     ip = input("光猫地址 [192.168.1.1]: ").strip() or "192.168.1.1"
@@ -192,15 +263,14 @@ def do_backup():
         print("  mtd%-2d %-16s %8.2f MiB" % (p["index"], p["name"], p["size"] / 1048576.0))
 
     print("""
-  [1] 关键只读/校准分区（u-boot、others、parameter tags、wlan、usercfg、dbus）
+  [1] 只读/校准分区（自动跳过 kernel/rootfs/plugin_data 等大分区）
   [2] 全部 mtd1..mtd13（不含 mtd0 whole flash）
   [3] 自定义（输入 mtd 序号，例如 1,2,3,4,5,8）
   [0] 取消
 """)
     choice = input("选择备份范围: ").strip()
     if choice == "1":
-        keys = ("u-boot", "others", "parameter", "wlan", "usercfg", "dbus")
-        selected = [p for p in parts if any(k in p["name"] for k in keys)]
+        selected = [p for p in parts if p["index"] != 0 and p["name"] not in BACKUP_SKIP]
     elif choice == "2":
         selected = [p for p in parts if p["index"] != 0]
     elif choice == "3":
@@ -227,7 +297,13 @@ def do_backup():
     for p in selected:
         fname = "mtd%d-%s.bin" % (p["index"], _safe_name(p["name"]))
         print("\n[*] mtd%d %s (%.2f MiB)" % (p["index"], p["name"], p["size"] / 1048576.0))
-        cmd = "dd if=/dev/mtd%d of=/www/zbak/%s 2>/dev/null; sync" % (p["index"], fname)
+        # 先写入 /tmp（内存），再复制到 /www/zbak，和参考工具的做法一致
+        cmd = (
+            "dd if=/dev/mtd%d of=/tmp/zbak-%s 2>/dev/null; "
+            "mkdir -p /www/zbak; "
+            "cp /tmp/zbak-%s /www/zbak/%s && sync; "
+            "rm -f /tmp/zbak-%s"
+        ) % (p["index"], fname, fname, fname, fname)
         _telnet_run(ip, user, password, [cmd], timeout=300)
 
         # 从设备 Web 拉取备份文件；先试 80，再试 8080
@@ -250,14 +326,22 @@ def do_backup():
         with open(dst, "wb") as f:
             f.write(data)
         digest = hashlib.sha256(data).hexdigest()
+        md5 = _md5_bytes(data)
+        size_ok = (len(data) == p["size"])
         manifest.append({
             "index": p["index"],
             "name": p["name"],
+            "expected_size": p["size"],
             "size": len(data),
+            "size_ok": size_ok,
             "file": fname,
+            "md5": md5,
             "sha256": digest,
         })
-        print("    已保存: %s  sha256=%s" % (fname, digest))
+        print("    已保存: %s  %d/%d bytes  size=%s" % (
+            fname, len(data), p["size"], "OK" if size_ok else "不符"))
+        print("    md5=%s" % md5)
+        print("    sha256=%s" % digest)
 
     manifest_path = os.path.join(backup_dir, "manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
@@ -268,6 +352,7 @@ def do_backup():
             "partitions": manifest,
         }, f, ensure_ascii=False, indent=2)
     print("\n[+] 备份完成，清单:", manifest_path)
+    _verify_backup_dir(backup_dir)
 
     # 清理设备上的临时目录
     try:
@@ -303,6 +388,7 @@ def main():
   [3] 从 GitHub 同步 U-Boot 安装器
   [4] 查看本地文件与 SHA256
   [5] 备份原厂分区（Telnet + /www/zbak）
+  [6] 校验本地备份
   [0] 退出
 ============================================================
 """)
@@ -318,6 +404,8 @@ def main():
                 do_info()
             elif c == "5":
                 do_backup()
+            elif c == "6":
+                do_verify_backup()
             elif c in ("0", "q", "exit"):
                 break
             else:
