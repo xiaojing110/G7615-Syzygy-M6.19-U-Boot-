@@ -1,0 +1,39 @@
+name: 同步 Syzygy U-Boot 安装器
+
+# 每天 03:00 UTC 自动检查上游 Release
+# 也可以在 GitHub Actions 页面手动点击 Run workflow
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+# 允许工作流提交同步后的安装器与校验值
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 同步 g7615-install-uboot-20261222
+        run: python sync_uboot.py
+
+      - name: 提交变更
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add g7615-install-uboot-20261222 SHA256SUMS README.md
+          if git diff --cached --quiet; then
+            echo "没有变化"
+          else
+            git commit -m "chore: 同步 Syzygy U-Boot 安装器"
+            git push
+          fi
